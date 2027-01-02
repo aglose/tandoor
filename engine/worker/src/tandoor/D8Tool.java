@@ -30,7 +30,7 @@ public final class D8Tool implements Tools.Dexer {
             else if (!globals.equals("universal")) Output.write(Path.of(globals), of == null ? "global.globals" : of.getBinaryName() + ".globals", data, null);
         });
         var edges = Collections.synchronizedList(new ArrayList<String[]>());
-        b.setDesugarGraphConsumer(new DesugarGraphConsumer() {
+        if (Tools.opt(in, "graph", null) != null) b.setDesugarGraphConsumer(new DesugarGraphConsumer() {
             // What a class took from android.jar does not matter: that is an input of the whole step.
             @Override public void accept(Origin from, Origin on) { if (from instanceof Class f && on instanceof Class o && !f.path.equals(o.path)) edges.add(new String[] { f.path, o.path }); }
             @Override public void finished() { }
@@ -119,23 +119,27 @@ public final class D8Tool implements Tools.Dexer {
         } catch (IOException e) { throw new Tools.No("cannot read the jar " + p); }
     }
     private static final class Jar implements ClassFileResourceProvider {
-        private final ZipFile zip; private final Origin at; private final Set<String> names = new HashSet<>();
+        private final ZipFile zip; private final Origin at; private final Set<String> names = new HashSet<>(); private final Map<String, byte[]> cache = new ConcurrentHashMap<>();
         /** R8 wants everything at once, and then reads on many threads. */
-        @Override public void getProgramResources(java.util.function.Consumer<ProgramResource> to) { for (var n : names) to.accept(getProgramResource(n)); }
+        @Override public void getProgramResources(java.util.function.Consumer<ProgramResource> to) { for (var n : names) to.accept(resource(n, read(n))); }
         Jar(ZipFile zip, Path p) { this.zip = zip; at = new PathOrigin(p); zip.stream().forEach(e -> { var n = e.getName(); if (ClassFiles.isClass(n)) names.add('L' + n.substring(0, n.length() - 6) + ';'); }); }
         @Override public Set<String> getClassDescriptors() { return names; }
         @Override public ProgramResource getProgramResource(String d) {
-            if (!names.contains(d)) return null; var n = d.substring(1, d.length() - 1) + ".class";
-            try (var s = zip.getInputStream(zip.getEntry(n))) { return ProgramResource.fromBytes(new ArchiveEntryOrigin(n, at), ProgramResource.Kind.CF, s.readAllBytes(), Set.of(d)); } catch (IOException e) { throw new UncheckedIOException("cannot read " + n + " in " + at, e); }
+            if (!names.contains(d)) return null;
+            var hit = cache.get(d); if (hit != null) return resource(d, hit);
+            var bytes = read(d); if (cache.size() < 4096) cache.putIfAbsent(d, bytes); return resource(d, bytes);
+        }
+        private byte[] read(String d) {
+            var n = d.substring(1, d.length() - 1) + ".class";
+            try (var s = zip.getInputStream(zip.getEntry(n))) { return s.readAllBytes(); } catch (IOException e) { throw new UncheckedIOException("cannot read " + n + " in " + at, e); }
+        }
+        private ProgramResource resource(String d, byte[] bytes) {
+            return ProgramResource.fromBytes(new ArchiveEntryOrigin(d.substring(1, d.length() - 1) + ".class", at), ProgramResource.Kind.CF, bytes, Set.of(d));
         }
         @Override public void finished(DiagnosticsHandler h) { }   // D8 is done with it, others are not
     }
     static String config(Path p) throws IOException {
-        if (p.toString().endsWith(".json")) return Files.readString(p);
-        try (var z = new ZipFile(p.toFile())) {
-            var e = z.getEntry("META-INF/desugar/d8/desugar.json"); if (e == null) throw new Tools.No("no META-INF/desugar/d8/desugar.json in " + p);
-            return new String(z.getInputStream(e).readAllBytes(), StandardCharsets.UTF_8);
-        }
+        return cachedConfig(p);
     }
 
     // --- what comes out
@@ -263,5 +267,20 @@ public final class D8Tool implements Tools.Dexer {
         var bytes = data.copyByteData();
         if (files != null && files.history != null) files.history.remember(name, bytes);
         return bytes;
+    }
+    private record KeptConfig(long time, long size, String text) { }
+    private static final Map<Path, KeptConfig> CONFIGS = new ConcurrentHashMap<>();
+    private static String cachedConfig(Path p) throws IOException {
+        long time = Files.getLastModifiedTime(p).toMillis(), size = Files.size(p);
+        var old = CONFIGS.get(p);
+        if (old != null && old.time == time && old.size == size) return old.text;
+        String text;
+        if (p.toString().endsWith(".json")) text = Files.readString(p);
+        else try (var z = new ZipFile(p.toFile())) {
+            var e = z.getEntry("META-INF/desugar/d8/desugar.json"); if (e == null) throw new Tools.No("no META-INF/desugar/d8/desugar.json in " + p);
+            text = new String(z.getInputStream(e).readAllBytes(), StandardCharsets.UTF_8);
+        }
+        CONFIGS.put(p, new KeptConfig(time, size, text));
+        return text;
     }
 }
