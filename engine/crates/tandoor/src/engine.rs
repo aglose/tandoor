@@ -953,7 +953,7 @@ fn r8_jit(machine: settings::Machine, threads: usize, step_memory: u32, request:
     // Only the four-CPU runs established a crossover. On bigger machines
     // tier 4 has more opportunity to compile alongside the shrinker.
     if machine.cpus == 4 && threads == 4 && crate::release::small_program(request, 96 * 1024 * 1024) == Some(true) {
-        return &["-XX:TieredStopAtLevel=1"];
+        return &["-XX:TieredStopAtLevel=1", "-XX:C1MaxInlineSize=70"];
     }
     &R8_THRESHOLDS
 }
@@ -966,7 +966,7 @@ fn r8_thresholds_require_both_machine_and_build_capacity() {
     fs::create_dir_all(&program).unwrap();
     fs::write(program.join("A.class"), b"test").unwrap();
     let request = Msg::step("shrink").with("app", s(&program));
-    assert_eq!(r8_jit(runner, 4, budget, &request), ["-XX:TieredStopAtLevel=1"]);
+    assert_eq!(r8_jit(runner, 4, budget, &request), ["-XX:TieredStopAtLevel=1", "-XX:C1MaxInlineSize=70"]);
     assert_eq!(r8_jit(settings::Machine { cpus: 8, ..runner }, 4, budget, &request), R8_THRESHOLDS);
     assert!(r8_jit(runner, 2, budget, &request).is_empty());
     fs::remove_dir_all(&program).unwrap();
